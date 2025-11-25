@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Tap-to-Catch Chicken Popcorn</title>
+<style>
+  :root{--bg:#fff8ee;--panel:#ffffff;--accent:#ff9f1c;--muted:#6b6b6b}
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:var(--bg);-webkit-tap-highlight-color:transparent}
+  #app{display:flex;flex-direction:column;height:100vh}
+  header{padding:12px 16px;display:flex;align-items:center;justify-content:space-between}
+  h1{margin:0;font-size:16px}
+  .meta{font-size:13px;color:var(--muted)}
+  #gameArea{position:relative;flex:1;background:linear-gradient(180deg,#fff5e6, #ffe9c9);overflow:hidden}
+  .pop{position:absolute;width:64px;height:64px;border-radius:12px;display:flex;align-items:center;justify-content:center;user-select:none}
+  /* simple popcorn/chicken look using SVG background */
+  .pop svg{width:56px;height:56px;pointer-events:none}
+  #hud{position:absolute;left:12px;top:12px;background:var(--panel);padding:8px 12px;border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,0.08);font-weight:700}
+  #timer{position:absolute;right:12px;top:12px;background:var(--panel);padding:8px 12px;border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,0.08);font-weight:700}
+  #startPanel{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--panel);padding:18px;border-radius:14px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,0.12)}
+  #startBtn{background:var(--accent);border:none;padding:12px 18px;color:white;border-radius:10px;font-weight:800;font-size:16px;cursor:pointer}
+  #small{font-size:13px;color:var(--muted);margin-top:8px}
+  footer{padding:10px 16px;background:transparent;display:flex;gap:10px;align-items:center;justify-content:space-between}
+  .chip{background:var(--panel);padding:8px 12px;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,0.06)}
+  #leaderboard{position:absolute;left:12px;bottom:12px;background:var(--panel);padding:10px;border-radius:10px;max-width:240px;box-shadow:0 6px 18px rgba(0,0,0,0.08);font-size:13px}
+  ol{margin:6px 0 0 16px;padding:0}
+  .hint{position:absolute;right:12px;bottom:12px;background:rgba(255,255,255,0.9);padding:10px;border-radius:8px;font-size:13px;box-shadow:0 6px 18px rgba(0,0,0,0.06)}
+  /* simple pop fade + float */
+  @keyframes floatUp { from { transform: translateY(0) scale(1)} to { transform: translateY(-14px) scale(1.06)}}
+  .pop{animation:floatUp 1.6s ease-in-out infinite alternate}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div>
+      <h1>Tap-to-Catch Chicken Popcorn</h1>
+      <div class="meta">Quick fun game for customers while waiting — 30s rounds</div>
+    </div>
+    <div class="meta">Score: <span id="score">0</span></div>
+  </header>
+
+  <div id="gameArea" aria-live="polite">
+    <div id="hud">Time left: <strong id="timeLeft">30</strong>s</div>
+    <div id="timer" style="display:none">Ready</div>
+
+    <div id="startPanel">
+      <div style="font-weight:900;font-size:20px">Ready to Catch?</div>
+      <div id="small">Tap the chickens/popcorn as they appear. 30 seconds per round.</div>
+      <div style="height:12px"></div>
+      <button id="startBtn">Start Game</button>
+      <div style="height:8px"></div>
+      <div style="font-size:13px;color:#666">Highscores saved on this device.</div>
+    </div>
+
+    <div id="leaderboard" aria-hidden="false">
+      <div style="font-weight:800">Top Scores</div>
+      <ol id="lbList"></ol>
+    </div>
+
+    <div class="hint">Tip: Tap fast! Each makes a popping sound 🎵</div>
+  </div>
+
+  <footer>
+    <div class="chip">For kiosk: Add this QR to your counter</div>
+    <div class="chip" id="shareBtn" role="button" tabindex="0">Save score / Share</div>
+  </footer>
+</div>
+
+<script>
+// Self-contained game logic with simple sounds and leaderboard (localStorage)
+const gameArea = document.getElementById('gameArea');
+const startPanel = document.getElementById('startPanel');
+const startBtn = document.getElementById('startBtn');
+const scoreEl = document.getElementById('score');
+const timeLeftEl = document.getElementById('timeLeft');
+const lbList = document.getElementById('lbList');
+const shareBtn = document.getElementById('shareBtn');
+
+let score = 0;
+let timeLeft = 30;
+let running = false;
+let spawnTimer = null;
+let countdown = null;
+
+function playClickSound(){
+  // simple short click using WebAudio
+  try{
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.value = 880 * (1 + Math.random()*0.2);
+    g.gain.value = 0.12;
+    o.connect(g); g.connect(ctx.destination);
+    o.start();
+    o.stop(ctx.currentTime + 0.06);
+  }catch(e){ /* ignore if audio blocked */ }
+}
+
+function spawn(type){
+  const el = document.createElement('div');
+  el.className = 'pop';
+  el.dataset.type = type || 'chicken';
+  // inline SVGs for appearance
+  el.innerHTML = type==='chicken' ? chickenSVG() : popcornSVG();
+  const size = 64 + Math.round(Math.random()*16);
+  el.style.width = size+'px'; el.style.height = size+'px';
+  const maxX = gameArea.clientWidth - size - 12;
+  const maxY = gameArea.clientHeight - size - 12;
+  const x = Math.max(6, Math.random()*maxX);
+  const y = Math.max(6, Math.random()*maxY);
+  el.style.left = x + 'px';
+  el.style.top = y + 'px';
+  el.style.transition = 'transform 0.12s ease-out, opacity 0.25s';
+  el.style.opacity = '0.98';
+  el.addEventListener('pointerdown', e=>{
+    e.stopPropagation();
+    score += (type==='chicken' ? 2 : 1); // chicken worth more
+    scoreEl.textContent = score;
+    playClickSound();
+    // quick pop animation
+    el.style.transform = 'scale(1.25) rotate(-8deg)';
+    setTimeout(()=>el.remove(), 80);
+  }, {passive:true});
+  gameArea.appendChild(el);
+  // remove after short while
+  setTimeout(()=>{ if(el.parentNode) el.remove(); }, 1100 + Math.random()*600);
+}
+
+function startGame(){
+  if(running) return;
+  running = true;
+  score = 0; timeLeft = 30;
+  scoreEl.textContent = '0';
+  timeLeftEl.textContent = '30';
+  startPanel.style.display = 'none';
+  // spawn faster over time
+  spawnTimer = setInterval(()=> {
+    // 70% chance popcorn, 30% chicken
+    spawn(Math.random()<0.28 ? 'chicken' : 'popcorn');
+  }, 550);
+  countdown = setInterval(()=>{
+    timeLeft--;
+    timeLeftEl.textContent = timeLeft;
+    if(timeLeft<=0) endGame();
+  }, 1000);
+}
+
+function endGame(){
+  running = false;
+  clearInterval(spawnTimer); clearInterval(countdown);
+  // remove any remaining pops
+  document.querySelectorAll('.pop').forEach(n=>n.remove());
+  // show results and save to leaderboard
+  setTimeout(()=> {
+    alert('Time up! Your score: ' + score);
+    saveScore(score);
+    renderLeaderboard();
+    startPanel.style.display = 'block';
+  }, 80);
+}
+
+function saveScore(s){
+  try{
+    const key = 'chickenpop_scores_v1';
+    const arr = JSON.parse(localStorage.getItem(key) || '[]');
+    arr.push({score: s, when: Date.now()});
+    arr.sort((a,b)=>b.score-a.score);
+    localStorage.setItem(key, JSON.stringify(arr.slice(0,10)));
+  }catch(e){}
+}
+
+function renderLeaderboard(){
+  const arr = JSON.parse(localStorage.getItem('chickenpop_scores_v1') || '[]');
+  lbList.innerHTML = '';
+  if(arr.length===0){ lbList.innerHTML='<li>No scores yet</li>'; return; }
+  arr.slice(0,6).forEach((r,i)=>{
+    const d = new Date(r.when);
+    const li = document.createElement('li');
+    li.textContent = `${r.score} pts — ${d.toLocaleDateString()} ${d.toLocaleTimeString()}`;
+    lbList.appendChild(li);
+  });
+}
+
+function chickenSVG(){
+  return `<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <g>
+      <circle cx="34" cy="30" r="14" fill="#fff6d9"/>
+      <circle cx="24" cy="28" r="8" fill="#fff"/>
+      <path d="M18 32c0 6 6 12 12 12s12-6 12-12-6-12-12-12" fill="#ffd76a" opacity="0.95"/>
+      <circle cx="40" cy="26" r="2.5" fill="#333"/>
+      <circle cx="28" cy="26" r="2.5" fill="#333"/>
+      <path d="M31 34c1 1 3 1 4 0" stroke="#c94" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+    </g></svg>`;
+}
+
+function popcornSVG(){
+  return `<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <g>
+      <rect x="18" y="28" width="28" height="20" rx="4" fill="#ffebd1"/>
+      <path d="M22 26c2-6 8-6 10-2 3-5 10-5 12 2 2 8-4 10-4 10H22s-3-4-2-10z" fill="#fff7c9"/>
+      <circle cx="28" cy="24" r="3" fill="#ffd77a"/>
+      <circle cx="36" cy="22" r="3" fill="#ffd77a"/>
+      <circle cx="32" cy="18" r="2.2" fill="#ffd77a"/>
+    </g></svg>`;
+}
+
+// init
+renderLeaderboard();
+startBtn.addEventListener('click', startGame);
+shareBtn.addEventListener('click', ()=> {
+  // quick share: save score to clipboard text
+  const text = `I scored ${score} pts in Chicken Popcorn Catch! Try it at our kiosk.`;
+  navigator.clipboard?.writeText(text).then(()=> alert('Score text copied to clipboard — share it!'), ()=> alert('Copy failed, try manually.'));
+});
+
+// allow tapping anywhere to spawn a bonus sometimes (fun for slow times)
+gameArea.addEventListener('pointerdown', (e)=>{
+  if(!running) return;
+  if(Math.random() < 0.12) spawn('chicken');
+});
+
+// accessibility: keyboard start
+document.addEventListener('keydown', (e)=>{ if(e.key==='Enter') startGame(); });
+
+</script>
+</body>
+</html>
